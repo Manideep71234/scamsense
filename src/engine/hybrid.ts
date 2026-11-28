@@ -1,5 +1,4 @@
-import { getGenerativeModel, InferenceMode } from "firebase/ai";
-import * as fbai from "firebase/ai";
+import { getGenerativeModel, InferenceMode, InferenceSource, type HybridParams } from "firebase/ai";
 import { ai, type Config } from "../firebase";
 import { redact } from "./redact";
 
@@ -22,12 +21,15 @@ fake support numbers, urgent links. Reply ONLY with JSON:
 
 /** Must be called from a user gesture (Chrome requirement) to download Gemini Nano. */
 export async function warmUpOnDevice(onProgress?: (p: number) => void): Promise<void> {
-  const init = (fbai as any).initializeDeviceModel;
-  if (typeof init !== "function") return;
-  try { await init(ai, { onProgress }); } catch { /* falls back to cloud */ }
+  try {
+    const model = getGenerativeModel(ai, { mode: InferenceMode.ONLY_ON_DEVICE });
+    await model.initializeDeviceModel(onProgress);
+  } catch {
+    /* falls back to cloud when on-device is unavailable */
+  }
 }
 
-function parse(raw: string): { verdict: Verdict; confidence: number; reasons: string[] } {
+export function parse(raw: string): { verdict: Verdict; confidence: number; reasons: string[] } {
   const json = raw.match(/\{[\s\S]*\}/)?.[0] ?? "{}";
   const o = JSON.parse(json);
   const verdict: Verdict = ["safe", "suspicious", "scam"].includes(o.verdict) ? o.verdict : "suspicious";
@@ -35,14 +37,32 @@ function parse(raw: string): { verdict: Verdict; confidence: number; reasons: st
   return { verdict, confidence, reasons: Array.isArray(o.reasons) ? o.reasons.slice(0, 4).map(String) : [] };
 }
 
+function normalizeSource(raw?: InferenceSource): Source {
+  return raw === InferenceSource.ON_DEVICE ? "ON_DEVICE" : "IN_CLOUD";
+}
+
 async function run(mode: InferenceMode, text: string, cloudModel: string) {
-  const model = getGenerativeModel(ai, {
+  const params: HybridParams = {
     mode,
     ...(cloudModel ? { inCloudParams: { model: cloudModel } } : {}),
-  } as any);
+  };
+  const model = getGenerativeModel(ai, params);
   const res = await model.generateContent(`${SYSTEM}\n\nMESSAGE:\n${text}`);
-  const source = ((res.response as any).inferenceSource ?? "IN_CLOUD") as Source;
+  const source = normalizeSource(res.response.inferenceSource);
   return { ...parse(res.response.text()), source };
+}
+
+/**
+ * On-device only check used for Gmail flagged-email second opinions.
+ * Never escalates to cloud; returns null if Gemini Nano is unavailable.
+ */
+export async function classifyOnDeviceOnly(redactedText: string): Promise<Result | null> {
+  try {
+    const res = await run(InferenceMode.ONLY_ON_DEVICE, redact(redactedText), "");
+    return { ...res, source: "ON_DEVICE" };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -62,7 +82,11 @@ export async function classify(text: string, opts: Options): Promise<Result> {
   } catch {
     why = "Gemini Nano is not available in this browser";
     if (opts.localOnly || !opts.config.cloudEnabled) {
-      throw new Error("On-device model unavailable and cloud is disabled. Use desktop Chrome with Gemini Nano.");
+      throw new Error(
+        opts.localOnly
+          ? "On-device model unavailable while local-only mode is on. Use desktop Chrome 139+ with Gemini Nano enabled, or turn off 'Keep everything on this device' to allow redacted cloud checks."
+          : "On-device model unavailable and cloud inference is disabled by Remote Config. Use desktop Chrome 139+ with Gemini Nano enabled."
+      );
     }
   }
   const cloud = await run(InferenceMode.ONLY_IN_CLOUD, redact(text), opts.config.cloudModel);
