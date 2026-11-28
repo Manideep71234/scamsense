@@ -11,17 +11,27 @@ body { margin: 0; background: var(--paper); color: var(--ink); font: 400 1rem/1.
 main { max-width: 42rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
 h1, h2, h3 { font-family: "Bricolage Grotesque", system-ui, sans-serif; letter-spacing: -0.02em; margin: 0; }
 h1 { font-size: clamp(2.6rem, 9vw, 4.2rem); line-height: 1; }
+.header-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0.75rem; }
+.lang-switch { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
+.lang-switch button { background: none; border: 0; color: var(--muted); padding: 0.3rem 0.75rem; font-size: 0.85rem; }
+.lang-switch button[aria-pressed="true"] { background: var(--ink); color: var(--paper); font-weight: 600; }
 header p { color: var(--muted); max-width: 34rem; margin: 0.75rem 0 1.5rem; }
-nav { display: flex; gap: 0.5rem; margin-bottom: 0.75rem; }
+nav { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.75rem; }
 nav button { background: none; border: 1px solid var(--line); color: var(--ink); padding: 0.55rem 1rem; border-radius: 999px; font: inherit; cursor: pointer; }
 nav button[aria-selected="true"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
-.toggle { display: flex; gap: 0.5rem; align-items: center; color: var(--muted); font-size: 0.9rem; margin-bottom: 1.5rem; }
+.toggle { display: flex; gap: 0.5rem; align-items: center; color: var(--muted); font-size: 0.9rem; margin-bottom: 1.5rem; cursor: pointer; }
+.examples { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin-bottom: 0.75rem; }
+.chip { background: none; border: 1px solid var(--line); color: var(--ink); padding: 0.3rem 0.7rem; border-radius: 999px; font-size: 0.85rem; transition: background-color 0.15s ease; }
+.chip:hover { background: var(--line); }
 textarea { width: 100%; padding: 0.9rem; border: 1px solid var(--line); border-radius: 10px; background: transparent; color: var(--ink); font: inherit; resize: vertical; }
 button { font: inherit; cursor: pointer; }
-button.primary { margin: 0.9rem 0; padding: 0.7rem 1.4rem; background: var(--ink); color: var(--paper); border: 0; border-radius: 10px; font-weight: 600; }
+.actions-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.9rem; margin: 0.9rem 0; }
+button.primary { padding: 0.7rem 1.4rem; background: var(--ink); color: var(--paper); border: 0; border-radius: 10px; font-weight: 600; }
 button.primary:disabled { opacity: 0.45; cursor: not-allowed; }
 article button { margin-top: 0.5rem; background: none; border: 1px solid var(--line); color: var(--ink); padding: 0.45rem 0.9rem; border-radius: 8px; }
 :focus-visible { outline: 3px solid var(--warn); outline-offset: 2px; }
+.empty-state { margin-top: 1.25rem; padding: 1rem 1.1rem; border: 1px dashed var(--line); border-radius: 10px; }
+.empty-state h3 { font-size: 1.05rem; margin-bottom: 0.35rem; }
 .verdict { margin-top: 1.5rem; padding: 1.4rem 0 0; border-top: 1px solid var(--line); }
 .strip { height: 14px; border-radius: 7px; margin-bottom: 1rem; background: linear-gradient(90deg, var(--safe), var(--warn), var(--scam)); position: relative; }
 .strip::after { content: ""; position: absolute; top: -5px; left: calc(var(--p) * 100%); width: 4px; height: 24px; background: var(--ink); border-radius: 2px; transform: translateX(-2px); transition: left 0.5s ease; }
@@ -29,6 +39,14 @@ article button { margin-top: 0.5rem; background: none; border: 1px solid var(--l
 .verdict.safe h2 { color: var(--safe); } .verdict.suspicious h2 { color: var(--warn); } .verdict.scam h2 { color: var(--scam); }
 .badge { display: inline-block; margin-top: 0.4rem; padding: 0.15rem 0.7rem; border: 1px solid var(--line); border-radius: 999px; font-size: 0.85rem; }
 .meta { color: var(--muted); font-size: 0.92rem; }
-.error { color: var(--scam); }
+.nano-note { color: var(--safe); font-size: 0.9rem; font-weight: 500; }
+.error { color: var(--scam); font-weight: 500; }
+.arch-note { margin-top: 2.5rem; padding-top: 1rem; border-top: 1px solid var(--line); color: var(--muted); font-size: 0.85rem; }
 ul { padding-left: 1.2rem; } li { margin: 0.5rem 0; }
-@media (prefers-reduced-motion: reduce) { .strip::after { transition: none; } }
+@media (max-width: 540px) {
+  main { padding: 1.5rem 1rem 3rem; }
+  button.primary { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .strip::after, .chip { transition: none; }
+}
