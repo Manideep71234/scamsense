@@ -1,14 +1,15 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Opt-in anonymized scam reports: hash + verdict only, never raw text.
+    // Opt-in anonymized scam reports: deterministic id (${hash}_${uid}), create-only, never raw text.
     match /reports/{id} {
       allow read: if false;
       allow create: if request.auth != null
         && request.resource.data.keys().hasOnly(['hash', 'verdict', 'uid', 'ts'])
         && request.resource.data.hash is string && request.resource.data.hash.size() == 64
         && request.resource.data.verdict in ['safe', 'suspicious', 'scam']
-        && request.resource.data.uid == request.auth.uid;
+        && request.resource.data.uid == request.auth.uid
+        && id == request.resource.data.hash + '_' + request.auth.uid;
       allow update, delete: if false;
     }
     // Per-user risk history (score + counts only).

@@ -1,6 +1,7 @@
 import type { MailMeta } from "./gmail";
 import { classifyOnDeviceOnly, type Result, type Verdict } from "./hybrid";
 import { redact } from "./redact";
+import { STRINGS, type Lang } from "../i18n";
 
 export interface Flag {
   id: string;
@@ -8,6 +9,7 @@ export interface Flag {
   from: string;
   points: number;
   signals: string[];
+  hasFailedAuth?: boolean;
   aiReason?: string;
   aiVerdict?: Verdict;
 }
@@ -26,19 +28,29 @@ const urgency = /(urgent|immediately|within 24|suspend|blocked|verify now|kyc|fi
 const securityMail = /(new sign-?in|security alert|password (was )?(changed|reset)|verification code|recovery (email|phone))/i;
 
 /** Rule-based signals for a single email. The on-device model can add a second opinion on flagged items. */
-export function scoreMail(m: MailMeta): Flag {
+export function scoreMail(m: MailMeta, lang: Lang = "en"): Flag {
+  const t = STRINGS[lang];
   const signals: string[] = [];
   let points = 0;
+  let hasFailedAuth = false;
   const auth = `${m.authResults} ${m.spf}`.toLowerCase();
-  if (/(spf|dkim|dmarc)=(fail|softfail)/.test(auth)) { points += 35; signals.push("Failed sender authentication (SPF/DKIM/DMARC)"); }
+  if (/(spf|dkim|dmarc)=(fail|softfail)/.test(auth)) {
+    points += 35;
+    hasFailedAuth = true;
+    signals.push(t.riskAuthFail);
+  }
   const fd = domain(m.from), rd = domain(m.replyTo);
-  if (rd && fd && rd !== fd) { points += 20; signals.push("Reply-To domain differs from sender"); }
+  if (rd && fd && rd !== fd) { points += 20; signals.push(t.riskReplyToMismatch); }
   const display = m.from.split("<")[0].toLowerCase();
   const brand = brands.find((b) => display.includes(b));
-  if (brand && fd && !fd.includes(brand)) { points += 30; signals.push(`Claims to be ${brand} but sent from ${fd}`); }
-  if (urgency.test(`${m.subject} ${m.snippet}`)) { points += 15; signals.push("Urgent or threatening language"); }
-  if (/bit\.ly|tinyurl|t\.co\/|cutt\.ly|shorturl/i.test(m.snippet)) { points += 10; signals.push("Shortened link in message"); }
-  return { id: m.id, subject: m.subject, from: m.from, points: Math.min(100, points), signals };
+  const labels = fd.split(".");
+  const isOfficialBrandDomain = brand
+    ? labels.some((l) => l === brand || l === `${brand}bank` || l === `online${brand}`)
+    : false;
+  if (brand && fd && !isOfficialBrandDomain) { points += 30; signals.push(t.riskBrandSpoof(brand, fd)); }
+  if (urgency.test(`${m.subject} ${m.snippet}`)) { points += 15; signals.push(t.riskUrgency); }
+  if (/bit\.ly|tinyurl|t\.co\/|cutt\.ly|shorturl/i.test(m.snippet)) { points += 10; signals.push(t.riskShortLink); }
+  return { id: m.id, subject: m.subject, from: m.from, points: Math.min(100, points), signals, hasFailedAuth };
 }
 
 function computeOverallScore(flags: Flag[], accountSignals: string[], failedAuthCount: number): number {
@@ -46,20 +58,21 @@ function computeOverallScore(flags: Flag[], accountSignals: string[], failedAuth
   return Math.min(100, Math.round(base + failedAuthCount * 4 + accountSignals.length * 12 + flags.length * 3));
 }
 
-export function buildReport(mails: MailMeta[]): RiskReport {
-  const scored = mails.map(scoreMail);
+export function buildReport(mails: MailMeta[], lang: Lang = "en"): RiskReport {
+  const t = STRINGS[lang];
+  const scored = mails.map((m) => scoreMail(m, lang));
   const flags = scored.filter((f) => f.points >= 30).sort((a, b) => b.points - a.points).slice(0, 8);
   const accountSignals: string[] = [];
   const sec = mails.filter((m) => securityMail.test(`${m.subject} ${m.snippet}`));
-  if (sec.length >= 3) accountSignals.push(`${sec.length} security or sign-in emails in 30 days. Check they were you.`);
+  if (sec.length >= 3) accountSignals.push(t.riskSecurityBurst(sec.length));
   const otp = mails.filter((m) => /(otp|verification code|one-time)/i.test(m.subject));
-  if (otp.length >= 5) accountSignals.push(`${otp.length} OTP emails in 30 days. Possible credential-stuffing or reset attempts.`);
-  const failed = scored.filter((f) => f.signals.some((s) => s.startsWith("Failed"))).length;
+  if (otp.length >= 5) accountSignals.push(t.riskOtpBurst(otp.length));
+  const failed = scored.filter((f) => f.hasFailedAuth).length;
   const score = computeOverallScore(flags, accountSignals, failed);
   const actions = [
-    ...(flags.length ? ["Do not click links in flagged emails. Report them as phishing in Gmail."] : []),
-    ...(accountSignals.length ? ["Review recent activity at myaccount.google.com/notifications and enable 2-Step Verification."] : []),
-    ...(score >= 40 ? ["Change your password and revoke unknown apps at myaccount.google.com/permissions."] : []),
+    ...(flags.length ? [t.actionPhishing] : []),
+    ...(accountSignals.length ? [t.action2FA] : []),
+    ...(score >= 40 ? [t.actionPassword] : []),
   ];
   return { score, scanned: mails.length, flags, accountSignals, actions, nanoUsed: false };
 }
@@ -72,7 +85,8 @@ export function buildReport(mails: MailMeta[]): RiskReport {
 export async function enrichWithOnDeviceOpinion(
   report: RiskReport,
   mails: MailMeta[],
-  checkOnDevice: (redactedText: string) => Promise<Result | null> = classifyOnDeviceOnly
+  lang: Lang = "en",
+  checkOnDevice: (redactedText: string, lang: Lang) => Promise<Result | null> = classifyOnDeviceOnly
 ): Promise<RiskReport> {
   if (report.flags.length === 0) return report;
   const byId = new Map(mails.map((m) => [m.id, m]));
@@ -86,7 +100,7 @@ export async function enrichWithOnDeviceOpinion(
       continue;
     }
     const redactedSnippet = redact(`Subject: ${mail.subject}\nSnippet: ${mail.snippet}`);
-    const ai = await checkOnDevice(redactedSnippet);
+    const ai = await checkOnDevice(redactedSnippet, lang);
     if (!ai) {
       updatedFlags.push(flag);
       continue;
@@ -105,7 +119,7 @@ export async function enrichWithOnDeviceOpinion(
 
   if (!nanoUsed) return report;
   updatedFlags.sort((a, b) => b.points - a.points);
-  const failed = updatedFlags.filter((f) => f.signals.some((s) => s.startsWith("Failed"))).length;
+  const failed = updatedFlags.filter((f) => f.hasFailedAuth).length;
   const score = computeOverallScore(updatedFlags, report.accountSignals, failed);
   return { ...report, flags: updatedFlags, score, nanoUsed: true };
 }

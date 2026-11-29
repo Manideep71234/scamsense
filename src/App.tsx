@@ -1,34 +1,30 @@
-import { useEffect, useState } from "react";
-import { loadConfig, type Config } from "./firebase";
+import { lazy, Suspense, useEffect, useState } from "react";
+import { isAppCheckMissingInProd, isFirebaseConfigured, loadConfig, type Config } from "./firebase";
 import { classify, warmUpOnDevice, type Result } from "./engine/hybrid";
-import { fetchRecent, signInWithGmail } from "./engine/gmail";
-import { buildReport, enrichWithOnDeviceOpinion, type RiskReport } from "./engine/risk";
-import { saveRisk, shareReport } from "./engine/store";
+import { shareReport } from "./engine/store";
 import { SCAM_EXAMPLES } from "./data/examples";
 import { LANG_LABELS, STRINGS, type Lang, type Strings } from "./i18n";
+import { formatError } from "./utils/errors";
+import type { NanoStatus } from "./components/EnhancedTab";
 
+const EnhancedTab = lazy(() => import("./components/EnhancedTab"));
 const defaults: Config = { threshold: 0.65, cloudEnabled: true, enhancedEnabled: true, cloudModel: "" };
-
-function formatError(e: unknown, fallback: string): string {
-  const msg = e instanceof Error ? e.message : String(e ?? "");
-  if (!msg) return fallback;
-  if (msg.includes("popup-blocked")) return "Popup was blocked by your browser. Allow popups for this site and try again.";
-  if (msg.includes("popup-closed-by-user")) return "Sign-in was cancelled. Click the button again and select your Google account.";
-  if (msg.includes("unauthorized-domain")) return "This domain is not authorized in Firebase Auth. Add it under Authentication → Settings → Authorized domains.";
-  if (msg.includes("insufficient") || msg.includes("403")) return "Gmail read-only permission was not granted, or your account is not added as an OAuth test user.";
-  if (msg.includes("appCheck") || msg.includes("AppCheck")) return "Firebase App Check failed. Verify your debug token or reCAPTCHA site key in .env.";
-  if (msg.includes("API key") || msg.includes("projectId")) return "Firebase is not configured. Fill in your VITE_FIREBASE_* values in .env.";
-  return msg;
-}
 
 export default function App() {
   const [mode, setMode] = useState<"normal" | "enhanced">("normal");
   const [config, setConfig] = useState<Config>(defaults);
   const [localOnly, setLocalOnly] = useState(false);
   const [lang, setLang] = useState<Lang>("en");
+  const [nanoStatus, setNanoStatus] = useState<NanoStatus>("idle");
+  const [nanoProgress, setNanoProgress] = useState(0);
+
   useEffect(() => { loadConfig().then(setConfig); }, []);
 
   const t = STRINGS[lang];
+  const handleNanoStatus = (status: NanoStatus, progress = 0) => {
+    setNanoStatus(status);
+    setNanoProgress(progress);
+  };
 
   return (
     <main>
@@ -59,20 +55,56 @@ export default function App() {
           <input type="checkbox" checked={localOnly} onChange={(e) => setLocalOnly(e.target.checked)} />
           {t.localOnlyLabel}
         </label>
+        {!isFirebaseConfigured && (
+          <p className="error" role="alert">{t.firebaseUnconfigured}</p>
+        )}
+        {isFirebaseConfigured && isAppCheckMissingInProd && (
+          <p className="error" role="alert">{t.appCheckMissing}</p>
+        )}
       </header>
 
-      {mode === "normal" ? <Normal config={config} localOnly={localOnly} t={t} /> : <Enhanced t={t} />}
+      {mode === "normal" ? (
+        <Normal
+          config={config}
+          localOnly={localOnly}
+          lang={lang}
+          t={t}
+          onNanoReady={(ok) => handleNanoStatus(ok ? "ready" : "unavailable", ok ? 100 : 0)}
+        />
+      ) : (
+        <Suspense fallback={<p className="meta" role="status">{t.checkingBtn}</p>}>
+          <EnhancedTab
+            t={t}
+            lang={lang}
+            nanoStatus={nanoStatus}
+            nanoProgress={nanoProgress}
+            onNanoStatusChange={handleNanoStatus}
+          />
+        </Suspense>
+      )}
 
       <footer className="arch-note">
         <strong>{t.howHybridWorks}:</strong>{" "}
         {t.hybridPipeline} {Math.round(config.threshold * 100)}%
-        {localOnly || !config.cloudEnabled ? " (cloud off)" : ""}.
+        {localOnly || !config.cloudEnabled ? ` ${t.cloudOff}` : ""}.
       </footer>
     </main>
   );
 }
 
-function Normal({ config, localOnly, t }: { config: Config; localOnly: boolean; t: Strings }) {
+function Normal({
+  config,
+  localOnly,
+  lang,
+  t,
+  onNanoReady,
+}: {
+  config: Config;
+  localOnly: boolean;
+  lang: Lang;
+  t: Strings;
+  onNanoReady: (ok: boolean) => void;
+}) {
   const [text, setText] = useState("");
   const [res, setRes] = useState<Result | null>(null);
   const [busy, setBusy] = useState(false);
@@ -84,10 +116,11 @@ function Normal({ config, localOnly, t }: { config: Config; localOnly: boolean; 
   async function check() {
     setBusy(true); setErr(""); setRes(null); setShared(false);
     try {
-      await warmUpOnDevice(); // runs inside the click, as Chrome requires
-      setRes(await classify(text, { localOnly, config }));
+      const ok = await warmUpOnDevice(); // runs inside user click, as Chrome requires
+      onNanoReady(ok);
+      setRes(await classify(text, { localOnly, config, lang }));
     } catch (e) {
-      setErr(formatError(e, "Check failed. Check your connection or try local-only mode in desktop Chrome 139+."));
+      setErr(formatError(e, t, t.errGenericCheck));
     }
     setBusy(false);
   }
@@ -98,7 +131,7 @@ function Normal({ config, localOnly, t }: { config: Config; localOnly: boolean; 
       await shareReport(text, res.verdict);
       setShared(true);
     } catch (e) {
-      setErr(formatError(e, "Could not share fingerprint. Check Firestore rules and connection."));
+      setErr(formatError(e, t, t.errShareFailed));
     }
   }
 
@@ -153,81 +186,6 @@ function Normal({ config, localOnly, t }: { config: Config; localOnly: boolean; 
             <button type="button" onClick={handleShare}>{t.shareBtn}</button>
           )}
           {shared && <p className="meta">{t.sharedDone}</p>}
-        </article>
-      )}
-    </section>
-  );
-}
-
-function Enhanced({ t }: { t: Strings }) {
-  const [report, setReport] = useState<RiskReport | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [stage, setStage] = useState("");
-  const [err, setErr] = useState("");
-
-  async function scan() {
-    setBusy(true); setErr(""); setStage("Signing in with Google…");
-    try {
-      await warmUpOnDevice();
-      const token = await signInWithGmail();
-      setStage("Fetching last 30 days of headers & snippets…");
-      const mails = await fetchRecent(token);
-      const baseReport = buildReport(mails);
-      setStage(baseReport.flags.length ? "Running on-device Nano second opinion on flagged emails…" : "Finalizing risk report…");
-      const enriched = await enrichWithOnDeviceOpinion(baseReport, mails);
-      setReport(enriched);
-      try { await saveRisk(enriched); } catch { /* risk history save is best-effort */ }
-    } catch (e) {
-      setErr(formatError(e, "Could not scan Gmail. Ensure popups are allowed and you granted read-only Gmail access."));
-    }
-    setStage("");
-    setBusy(false);
-  }
-
-  return (
-    <section>
-      <p className="meta">{t.gmailPrivacyNote}</p>
-      <div className="actions-row">
-        <button className="primary" disabled={busy} aria-busy={busy} onClick={scan}>
-          {busy ? t.gmailScanningBtn : t.gmailScanBtn}
-        </button>
-        {busy && stage && <span className="meta" role="status" aria-live="polite">{stage}</span>}
-      </div>
-
-      {err && <p className="error" role="alert">{err}</p>}
-
-      {!report && !busy && !err && (
-        <div className="empty-state">
-          <h3>{t.gmailEmptyTitle}</h3>
-          <p className="meta">{t.gmailEmptyBody}</p>
-        </div>
-      )}
-
-      {report && (
-        <article className={`verdict ${report.score >= 60 ? "scam" : report.score >= 30 ? "suspicious" : "safe"}`} aria-live="polite">
-          <div className="strip" style={{ ["--p" as string]: report.score / 100 }} />
-          <h2>{t.accountRisk} {report.score}/100</h2>
-          <p className="meta">{report.scanned} {t.scannedSummary}</p>
-          {report.nanoUsed && <span className="badge">{t.nanoOpinionActive}</span>}
-          {report.accountSignals.map((s) => <p key={s}>{s}</p>)}
-          {report.flags.length === 0 ? (
-            <div className="empty-state">
-              <h3>{t.gmailCleanTitle}</h3>
-              <p className="meta">{t.gmailCleanBody}</p>
-            </div>
-          ) : (
-            <ul>
-              {report.flags.map((f) => (
-                <li key={f.id}>
-                  <strong>{f.subject || "(no subject)"}</strong> from {f.from} <span className="meta">({f.points}/100)</span>
-                  <br />
-                  <span className="meta">{f.signals.join(" · ")}</span>
-                  {f.aiReason && <><br /><span className="nano-note">{f.aiReason}</span></>}
-                </li>
-              ))}
-            </ul>
-          )}
-          {report.actions.length > 0 && <><h3>{t.whatToDo}</h3><ul>{report.actions.map((a) => <li key={a}>{a}</li>)}</ul></>}
         </article>
       )}
     </section>
