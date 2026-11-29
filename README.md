@@ -1,7 +1,7 @@
 # ScamSense — #BuildHybridAI 2026
 
 - **Repository:** https://github.com/Manideep71234/scamsense
-- **Live Demo:** _(add deployed Firebase Hosting URL after `firebase deploy`)_
+- **Live Demo:** https://scamsense-b8280.web.app
 
 Scam and phishing shield for Indian users (**English / हिन्दी / Hinglish**) built on **Firebase AI Logic hybrid inference** (Gemini Nano on-device + Gemini cloud fallback).
 
